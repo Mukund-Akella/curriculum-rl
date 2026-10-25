@@ -53,6 +53,12 @@ def startup_event():
     init_db()
 
 
+@app.get("/health")
+def health():
+    """Liveness check for the ALB target group — deliberately does not touch the DB or Redis."""
+    return {"status": "ok"}
+
+
 @app.get("/api/runs")
 def get_all_runs():
     runs = get_runs()
