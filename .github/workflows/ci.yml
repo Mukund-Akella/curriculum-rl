@@ -51,6 +51,26 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive -diff
+
+      # -backend=false: no AWS credentials in CI, and validate doesn't need state.
+      - name: Init
+        run: terraform init -backend=false -input=false
+
+      - name: Validate
+        run: terraform validate
+
   docker-build:
     runs-on: ubuntu-latest
     needs: [backend-tests]
