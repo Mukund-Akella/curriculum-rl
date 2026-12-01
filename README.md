@@ -2,7 +2,7 @@
 
 A from-scratch implementation of curriculum reinforcement learning applied to wheeled robot locomotion in MuJoCo. A two-wheeled robot learns to traverse increasingly difficult procedurally generated terrain using PPO, with an automatic curriculum scheduler that promotes difficulty based on rolling success rate.
 
-**Key result: Curriculum learning achieved 15% higher episode survival on difficulty-5 terrain compared to direct training, using 77% less difficulty-5 training data.**
+**Results from the earlier version of the environment are outdated. See [Results](#results).**
 
 ---
 
@@ -27,12 +27,7 @@ _Top-down path of the trained robot colored by elevation — blue is low, red is
 
 ## Results
 
-| Condition                | Avg Episode Length on Difficulty 5 | Timesteps on Difficulty 5 |
-| ------------------------ | ---------------------------------- | ------------------------- |
-| Curriculum (ours)        | **461 steps**                      | ~11,500                   |
-| Baseline (no curriculum) | 400 steps                          | 50,000                    |
-
-The curriculum policy achieved 15% higher survival on the hardest terrain despite spending 77% fewer timesteps training on it. The scheduler promoted through all 5 difficulty levels over ~100 episodes, with the characteristic dip-and-recover pattern visible at each promotion.
+Results from the earlier version of the environment are outdated. They were measured before the robot physics and the success criterion changed (commit `ac7cfdd`), so they no longer apply. The curriculum-vs-baseline comparison needs to be re-run with the current environment and multiple seeds.
 
 ---
 
