@@ -11,9 +11,7 @@ export default function Header() {
         <p className="mt-3 flex items-start gap-2 text-sm text-[#c3c2b7] sm:text-base">
           <span className="mt-0.5 inline-block h-2 w-2 shrink-0 rounded-full bg-[#0ca30c]" />
           <span>
-            Curriculum learning achieved{" "}
-            <span className="font-semibold text-white">15% higher episode survival</span>{" "}
-            on difficulty-5 terrain vs. direct training.
+            Curriculum learning for a four-wheeled robot driving over procedurally generated terrain.
           </span>
         </p>
       </div>

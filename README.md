@@ -1,8 +1,8 @@
 # Curriculum RL — Wheeled Robot Terrain Traversal
 
-A from-scratch implementation of curriculum reinforcement learning applied to wheeled robot locomotion in MuJoCo. A two-wheeled robot learns to traverse increasingly difficult procedurally generated terrain using PPO, with an automatic curriculum scheduler that promotes difficulty based on rolling success rate.
+A from-scratch implementation of curriculum reinforcement learning applied to wheeled robot locomotion in MuJoCo. A four-wheeled robot learns to traverse increasingly difficult procedurally generated terrain using PPO, with an automatic curriculum scheduler that promotes difficulty based on rolling success rate.
 
-**Key result: Curriculum learning achieved 15% higher episode survival on difficulty-5 terrain compared to direct training, using 77% less difficulty-5 training data.**
+**Results from the earlier version of the environment are outdated. See [Results](#results).**
 
 ---
 
@@ -20,19 +20,16 @@ _Terrain difficulty stepping up as the policy improves, with episode length resp
 
 ### Robot Trajectory
 
-![Robot Trajectory](frontend/public/trajectory.png)
+![Robot Trajectory](frontend/public/robot_trajectory.png)
 _Top-down path of the trained robot colored by elevation — blue is low, red is high._
+
+_These charts and images were generated from an earlier version of the environment._
 
 ---
 
 ## Results
 
-| Condition                | Avg Episode Length on Difficulty 5 | Timesteps on Difficulty 5 |
-| ------------------------ | ---------------------------------- | ------------------------- |
-| Curriculum (ours)        | **461 steps**                      | ~11,500                   |
-| Baseline (no curriculum) | 400 steps                          | 50,000                    |
-
-The curriculum policy achieved 15% higher survival on the hardest terrain despite spending 77% fewer timesteps training on it. The scheduler promoted through all 5 difficulty levels over ~100 episodes, with the characteristic dip-and-recover pattern visible at each promotion.
+Results from the earlier version of the environment are outdated. They were measured before the robot physics and the success criterion changed (commit `ac7cfdd`), so they no longer apply. The curriculum-vs-baseline comparison needs to be re-run with the current environment and multiple seeds.
 
 ---
 
@@ -42,26 +39,26 @@ The curriculum policy achieved 15% higher survival on the hardest terrain despit
 
 Terrain is a 100x100 MuJoCo heightfield generated procedurally at 5 difficulty levels:
 
-- **Level 1** — nearly flat, Gaussian smoothing sigma=5
-- **Level 3** — moderate slopes and bumps, sigma=3
+- **Level 1** — nearly flat, Gaussian smoothing sigma=4
+- **Level 3** — moderate slopes and bumps, sigma=1.8
 - **Level 5** — rough uneven terrain, minimal smoothing sigma=1
 
 Higher difficulty means both larger random elevation values and less smoothing, producing sharper and more unpredictable terrain.
 
 ### Curriculum Scheduler
 
-After every episode the scheduler checks the last 20 episodes. If 70% or more lasted at least 350 steps, the robot is promoted to the next difficulty level and terrain is immediately regenerated. The window resets on promotion so the next level is evaluated independently.
+After every episode the scheduler checks the last 20 episodes. If 70% or more drove at least 2.0 meters forward, the robot is promoted to the next difficulty level and terrain is immediately regenerated. The window resets on promotion so the next level is evaluated independently.
 
 ### Reward Function
 
 Two components per timestep:
 
 - **Velocity reward** — forward velocity clipped at 0.7 per step
-- **Stability reward** — quaternion w value, 1.0 when upright, decreasing as the robot tilts
+- **Stability reward** — cosine of the chassis tilt, 1.0 when upright, decreasing as the robot tilts (turning does not affect it)
 
-Episode terminates when quaternion w drops below 0.7, corresponding to ~90 degrees of tilt.
+Tipping over costs a one-off penalty of 100. Episode terminates at 90 degrees of tilt, or after 200 steps (4 simulated seconds). The policy acts at 50 Hz, once every 10 physics steps.
 
-### Observation Space (7 dimensions)
+### Observation Space (22 dimensions)
 
 | Index | Value                       |
 | ----- | --------------------------- |
@@ -69,10 +66,11 @@ Episode terminates when quaternion w drops below 0.7, corresponding to ~90 degre
 | 1     | vx (lateral velocity)       |
 | 2     | vy (forward velocity)       |
 | 3-6   | quaternion (w, qx, qy, qz)  |
+| 7-21  | terrain heights ahead, relative to the chassis |
 
-### Action Space (2 dimensions)
+### Action Space (4 dimensions)
 
-Left and right wheel torques in [-1, 1], scaled by gear ratio of 10 inside MuJoCo.
+One torque per wheel in [-1, 1], scaled by gear ratio of 1 inside MuJoCo.
 
 ---
 
@@ -100,6 +98,36 @@ PYTHONPATH=. python training/train_baseline.py # baseline training
 PYTHONPATH=. python training/evaluate.py       # log robot trajectory
 cd frontend && npm install && npm start         # launch dashboard
 ```
+
+## Model storage (S3)
+
+Trained models are saved to `/app/models` and can also be copied to S3, so evaluation works on a worker that didn't train the model. Set `MODELS_S3_BUCKET` in `.env` to switch it on. If it's unset or empty, models stay local-only.
+
+```bash
+MODELS_S3_BUCKET=your-bucket-name
+AWS_ACCESS_KEY_ID=...        # or leave blank to use ~/.aws or an IAM role
+AWS_SECRET_ACCESS_KEY=...
+AWS_DEFAULT_REGION=us-east-1
+```
+
+Each model is stored at `models/run_{id}.zip`. Give the credentials only this policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+    "Resource": "arn:aws:s3:::YOUR_BUCKET/models/*"
+  }]
+}
+```
+
+Set an AWS Budgets alarm on the account. Models are about 150 KB each, so storage cost should be negligible, and the alarm catches mistakes.
+
+Deleting a run returns 409 Conflict while it's pending, running or evaluating. Otherwise the database rows are deleted, then the local model file and S3 object are removed on a best-effort basis: a cleanup failure is logged and the delete still succeeds.
+
+`infra/terraform` has a reviewed AWS deployment (ECS Fargate, RDS, ElastiCache, ALB) that is deliberately not applied. It would cost roughly $105-120/month running 24/7; see `infra/terraform/README.md`.
 
 ## Tech Stack
 

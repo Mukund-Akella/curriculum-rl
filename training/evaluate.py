@@ -14,7 +14,7 @@ model = PPO.load(MODEL_PATH)
 
 scheduler = CurriculumScheduler(
     window_size=20,
-    success_threshold=350,
+    success_threshold=2.0,
     promotion_threshold=0.7,
     demotion_threshold=0.7
 )
@@ -43,16 +43,13 @@ with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
         viewer.sync()
         time.sleep(0.005)
 
-        if terminated:
+        if terminated or truncated:
             episode_count += 1
-            episode_length = len([t for t in trajectory])
-
-            scheduler.record_episode(episode_length)
+            scheduler.record_episode(env.data.qpos[1])
 
             if scheduler.should_promote():
                 scheduler.promote()
-                env.difficulty = scheduler.current_difficulty
-                env._generate_terrain(scheduler.current_difficulty)
+                env.set_difficulty(scheduler.current_difficulty)
                 print(f"Promoted to difficulty {scheduler.current_difficulty}")
 
             obs, _ = env.reset()

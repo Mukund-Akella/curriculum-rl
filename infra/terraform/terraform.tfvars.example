@@ -1,0 +1,5 @@
+# Copy this file to terraform.tfvars and fill in real values.
+# terraform.tfvars is gitignored — never commit real secrets.
+
+aws_region  = "us-east-1"
+db_password = "REPLACE_ME_WITH_A_STRONG_PASSWORD"

@@ -6,3 +6,11 @@ logs/
 *.csv
 .env
 
+# Terraform — state and local overrides, never the config itself.
+# .terraform.lock.hcl IS meant to be committed, so it's not listed here.
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/terraform.tfvars
+infra/terraform/*.tfplan
+
