@@ -1,6 +1,6 @@
 # Curriculum RL — Wheeled Robot Terrain Traversal
 
-A from-scratch implementation of curriculum reinforcement learning applied to wheeled robot locomotion in MuJoCo. A two-wheeled robot learns to traverse increasingly difficult procedurally generated terrain using PPO, with an automatic curriculum scheduler that promotes difficulty based on rolling success rate.
+A from-scratch implementation of curriculum reinforcement learning applied to wheeled robot locomotion in MuJoCo. A four-wheeled robot learns to traverse increasingly difficult procedurally generated terrain using PPO, with an automatic curriculum scheduler that promotes difficulty based on rolling success rate.
 
 **Results from the earlier version of the environment are outdated. See [Results](#results).**
 
@@ -20,8 +20,10 @@ _Terrain difficulty stepping up as the policy improves, with episode length resp
 
 ### Robot Trajectory
 
-![Robot Trajectory](frontend/public/trajectory.png)
+![Robot Trajectory](frontend/public/robot_trajectory.png)
 _Top-down path of the trained robot colored by elevation — blue is low, red is high._
+
+_These charts and images were generated from an earlier version of the environment._
 
 ---
 
@@ -45,7 +47,7 @@ Higher difficulty means both larger random elevation values and less smoothing, 
 
 ### Curriculum Scheduler
 
-After every episode the scheduler checks the last 20 episodes. If 70% or more lasted at least 350 steps, the robot is promoted to the next difficulty level and terrain is immediately regenerated. The window resets on promotion so the next level is evaluated independently.
+After every episode the scheduler checks the last 20 episodes. If 70% or more drove at least 2.0 meters forward, the robot is promoted to the next difficulty level and terrain is immediately regenerated. The window resets on promotion so the next level is evaluated independently.
 
 ### Reward Function
 
@@ -66,9 +68,9 @@ Tipping over costs a one-off penalty of 100. Episode terminates at 90 degrees of
 | 3-6   | quaternion (w, qx, qy, qz)  |
 | 7-21  | terrain heights ahead, relative to the chassis |
 
-### Action Space (2 dimensions)
+### Action Space (4 dimensions)
 
-Left and right wheel torques in [-1, 1], scaled by gear ratio of 1 inside MuJoCo.
+One torque per wheel in [-1, 1], scaled by gear ratio of 1 inside MuJoCo.
 
 ---
 
