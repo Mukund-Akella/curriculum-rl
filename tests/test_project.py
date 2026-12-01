@@ -535,3 +535,105 @@ class TestModelStorage:
         storage.download_model(7)
 
         assert path.read_bytes() == b"trained policy"
+
+
+# ============================================================
+# SECTION 5 — Run Deletion API Tests
+# These test DELETE /api/runs/{run_id} with the database and
+# S3 calls mocked — no Postgres, Redis or AWS needed
+# ============================================================
+
+import os
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
+
+
+class TestDeleteRunEndpoint:
+
+    @pytest.fixture(autouse=True)
+    def api(self, tmp_path, monkeypatch):
+        """
+        Import main the way the container does (backend/ on the path), with
+        its database and S3 calls replaced and models in a temporary dir.
+        """
+        monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+        monkeypatch.syspath_prepend(BACKEND_DIR)
+        import main
+        self.main = main
+        self.models_dir = tmp_path
+        monkeypatch.setattr(main, "MODELS_DIR", str(tmp_path))
+        monkeypatch.setattr(main, "get_run_status", MagicMock(return_value="completed"))
+        monkeypatch.setattr(main, "delete_run", MagicMock())
+        monkeypatch.setattr(main, "delete_model", MagicMock())
+        self.client = TestClient(main.app)
+
+    def write_local_model(self, run_id):
+        path = self.models_dir / f"run_{run_id}.zip"
+        path.write_bytes(b"model bytes")
+        return path
+
+    def test_deleting_finished_run_removes_local_file_and_s3_copy(self):
+        """
+        A finished run's rows, local model file and S3 copy should all go.
+        """
+        path = self.write_local_model(7)
+
+        response = self.client.delete("/api/runs/7")
+
+        assert response.status_code == 200
+        self.main.delete_run.assert_called_once_with(7)
+        self.main.delete_model.assert_called_once_with(7)
+        assert not path.exists()
+
+    @pytest.mark.parametrize("status", ["pending", "running", "evaluating"])
+    def test_deleting_active_run_returns_409_and_removes_nothing(self, status):
+        """
+        A worker may still be writing to an active run, so deleting it is
+        refused and nothing is touched.
+        """
+        self.main.get_run_status.return_value = status
+        path = self.write_local_model(7)
+
+        response = self.client.delete("/api/runs/7")
+
+        assert response.status_code == 409
+        assert status in response.json()["detail"]
+        self.main.delete_run.assert_not_called()
+        self.main.delete_model.assert_not_called()
+        assert path.exists()
+
+    def test_s3_failure_during_cleanup_is_logged_not_raised(self, caplog):
+        """
+        The database delete already succeeded, so an S3 error must not turn
+        the response into an error. It is logged instead.
+        """
+        self.main.delete_model.side_effect = RuntimeError("S3 unavailable")
+        path = self.write_local_model(7)
+
+        response = self.client.delete("/api/runs/7")
+
+        assert response.status_code == 200
+        assert not path.exists()
+        assert "Failed to delete S3 model for deleted run 7" in caplog.text
+
+    def test_missing_local_file_is_ignored(self):
+        """
+        A run with no local model (never trained, or a fresh worker disk)
+        still deletes cleanly and still clears any S3 copy.
+        """
+        response = self.client.delete("/api/runs/7")
+
+        assert response.status_code == 200
+        self.main.delete_model.assert_called_once_with(7)
+
+    def test_unknown_run_keeps_existing_behavior(self):
+        """
+        A run that doesn't exist still returns success, as before this change.
+        """
+        self.main.get_run_status.return_value = None
+
+        response = self.client.delete("/api/runs/999")
+
+        assert response.status_code == 200
+        self.main.delete_run.assert_called_once_with(999)

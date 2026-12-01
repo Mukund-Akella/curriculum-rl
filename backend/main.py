@@ -6,12 +6,19 @@ Includes a WebSocket endpoint for live training updates via Redis pub/sub.
 
 import redis
 import json
+import logging
 import os
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, WebSocket
 from database import *
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from trainer import run_training, evaluate_run
+from storage import MODELS_DIR, model_filename, delete_model
+
+# A worker may still be writing episodes or the model file for runs in these states.
+ACTIVE_RUN_STATUSES = {"pending", "running", "evaluating"}
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
@@ -110,7 +117,26 @@ def update_run(run_id: int, update: StatusUpdate):
 
 @app.delete("/api/runs/{run_id}")
 def delete_run_endpoint(run_id: int):
+    status = get_run_status(run_id)
+    if status in ACTIVE_RUN_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} is {status}. Wait for it to finish before deleting it.",
+        )
     delete_run(run_id)
+
+    # The database delete already succeeded, so cleanup failures are logged, not returned.
+    try:
+        os.remove(os.path.join(MODELS_DIR, model_filename(run_id)))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.exception("Failed to remove local model file for deleted run %s", run_id)
+    try:
+        delete_model(run_id)
+    except Exception:
+        logger.exception("Failed to delete S3 model for deleted run %s", run_id)
+
     return {"message": "Run deleted successfully."}
 
 

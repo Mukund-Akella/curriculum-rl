@@ -104,6 +104,15 @@ def get_trajectory(run_id):
     conn.close()
     return rows
 
+def get_run_status(run_id):
+    """The run's status, or None if the run doesn't exist."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT status FROM runs WHERE id = %s", (run_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else None
+
 def update_run_status(run_id, status):
     conn = get_connection()
     cursor = conn.cursor()

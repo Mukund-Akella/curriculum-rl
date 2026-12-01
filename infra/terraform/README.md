@@ -90,16 +90,21 @@ return `{"status": "ok"}`.
 
 ## Estimated cost
 
-Running continuously, roughly:
+Running continuously, roughly. These are rough us-east-1 on-demand estimates;
+check current prices in the AWS Pricing Calculator before applying.
 
 | Resource | ~Monthly cost |
 |---|---|
-| RDS db.t4g.micro + 20GB gp3 | ~$13 (free-tier eligible for 12mo on a new account) |
+| ECS Fargate, 2 services × 0.5 vCPU/1GB, 24/7 | ~$36 |
+| Public IPv4 addresses: one per ALB subnet (6 in us-east-1's default VPC) plus one per Fargate task | ~$29 |
+| Application Load Balancer | ~$16–22, including usage |
+| RDS db.t4g.micro + 20GB gp3 | ~$14 |
 | ElastiCache cache.t4g.micro | ~$12 |
-| Application Load Balancer | ~$16 + data processed |
-| ECS Fargate, 2 services × 0.5 vCPU/1GB, 24/7 | ~$30 |
-| EFS, ECR storage | a few dollars, usage-based |
-| **Total** | **roughly $70–90/month** if left running |
+| Secrets Manager, CloudWatch Logs, ECR and EFS storage | ~$2, usage-based |
+| **Total** | **roughly $105–120/month** if left running |
+
+Some of these may be covered by free-tier credits or 12-month offers, depending
+on when your AWS account was created. None of the large items are always free.
 
 This is not a "set it and forget it" personal-project price. When you're not
 actively using it:

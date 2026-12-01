@@ -102,6 +102,36 @@ PYTHONPATH=. python training/evaluate.py       # log robot trajectory
 cd frontend && npm install && npm start         # launch dashboard
 ```
 
+## Model storage (S3)
+
+Trained models are saved to `/app/models` and can also be copied to S3, so evaluation works on a worker that didn't train the model. Set `MODELS_S3_BUCKET` in `.env` to switch it on. If it's unset or empty, models stay local-only.
+
+```bash
+MODELS_S3_BUCKET=your-bucket-name
+AWS_ACCESS_KEY_ID=...        # or leave blank to use ~/.aws or an IAM role
+AWS_SECRET_ACCESS_KEY=...
+AWS_DEFAULT_REGION=us-east-1
+```
+
+Each model is stored at `models/run_{id}.zip`. Give the credentials only this policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+    "Resource": "arn:aws:s3:::YOUR_BUCKET/models/*"
+  }]
+}
+```
+
+Set an AWS Budgets alarm on the account. Models are about 150 KB each, so storage cost should be negligible, and the alarm catches mistakes.
+
+Deleting a run returns 409 Conflict while it's pending, running or evaluating. Otherwise the database rows are deleted, then the local model file and S3 object are removed on a best-effort basis: a cleanup failure is logged and the delete still succeeds.
+
+`infra/terraform` has a reviewed AWS deployment (ECS Fargate, RDS, ElastiCache, ALB) that is deliberately not applied. It would cost roughly $105-120/month running 24/7; see `infra/terraform/README.md`.
+
 ## Tech Stack
 
 - [MuJoCo 3.10](https://mujoco.readthedocs.io/) — physics simulation
