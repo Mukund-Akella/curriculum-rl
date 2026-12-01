@@ -12,9 +12,9 @@ from envs.terrain_env import TerrainEnv
 from curriculum.scheduler import CurriculumScheduler
 from stable_baselines3.common.callbacks import BaseCallback
 from database import insert_episode, update_run_status, insert_trajectory
+from storage import MODELS_DIR, upload_model, download_model
 
 SUCCESS_THRESHOLD = 2.0
-MODELS_DIR = "/app/models"
 
 celery_app = Celery(
     "trainer",
@@ -134,6 +134,7 @@ def run_training(run_id, run_type, total_timesteps, starting_difficulty):
         model = PPO("MlpPolicy", env, verbose=1)
         model.learn(total_timesteps=total_timesteps, callback=callback)
         model.save(f"{MODELS_DIR}/run_{run_id}")
+        upload_model(run_id)
         update_run_status(run_id, "completed")
 
     except Exception as e:
@@ -145,6 +146,7 @@ def run_training(run_id, run_type, total_timesteps, starting_difficulty):
 def evaluate_run(run_id):
     try:
         update_run_status(run_id, "evaluating")
+        download_model(run_id)
         model = PPO.load(f"{MODELS_DIR}/run_{run_id}")
         env = TerrainEnv(difficulty=5)
         obs, _ = env.reset()

@@ -404,3 +404,134 @@ class TestEnvironment:
         assert self.env.difficulty == 5
         for i in range(self.env.data.ncon):
             assert self.env.data.contact[i].dist > -0.01
+
+
+# ============================================================
+# SECTION 4 — Model Storage Tests
+# These test the optional S3 copy of trained models, against
+# moto's in-memory S3 — never real AWS
+# ============================================================
+
+import boto3
+from moto import mock_aws
+from backend import storage
+
+TEST_BUCKET = "test-models-bucket"
+
+
+class TestModelStorage:
+
+    @pytest.fixture(autouse=True)
+    def isolated_aws(self, tmp_path, monkeypatch):
+        """
+        Fake credentials and a temporary models dir, with ~/.aws ignored,
+        so nothing here can reach a real account or touch /app/models.
+        """
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-credentials"))
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
+        monkeypatch.delenv("MODELS_S3_BUCKET", raising=False)
+        monkeypatch.setattr(storage, "MODELS_DIR", str(tmp_path / "models"))
+        self.models_dir = tmp_path / "models"
+        with mock_aws():
+            yield
+
+    def write_local_model(self, run_id, content=b"model bytes"):
+        self.models_dir.mkdir(exist_ok=True)
+        path = self.models_dir / f"run_{run_id}.zip"
+        path.write_bytes(content)
+        return path
+
+    def s3_keys(self):
+        objects = boto3.client("s3").list_objects_v2(Bucket=TEST_BUCKET)
+        return [obj["Key"] for obj in objects.get("Contents", [])]
+
+    def test_upload_then_download_round_trips(self, monkeypatch):
+        """
+        A model uploaded by one worker should be downloadable by another
+        worker with an empty models dir, byte for byte.
+        """
+        monkeypatch.setenv("MODELS_S3_BUCKET", TEST_BUCKET)
+        boto3.client("s3").create_bucket(Bucket=TEST_BUCKET)
+        path = self.write_local_model(7, b"trained policy")
+
+        storage.upload_model(7)
+        path.unlink()
+        storage.download_model(7)
+
+        assert path.read_bytes() == b"trained policy"
+
+    def test_download_keeps_existing_local_copy(self, monkeypatch):
+        """
+        If the model is already on local disk, download should not overwrite it.
+        """
+        monkeypatch.setenv("MODELS_S3_BUCKET", TEST_BUCKET)
+        boto3.client("s3").create_bucket(Bucket=TEST_BUCKET)
+        path = self.write_local_model(7, b"local copy")
+
+        storage.download_model(7)
+
+        assert path.read_bytes() == b"local copy"
+
+    @pytest.mark.parametrize("bucket_value", [None, ""])
+    def test_unset_bucket_is_a_no_op(self, monkeypatch, bucket_value):
+        """
+        With no bucket configured — unset, or empty as docker-compose passes it —
+        no function should create an S3 client, so local-only behavior is unchanged.
+        """
+        if bucket_value is not None:
+            monkeypatch.setenv("MODELS_S3_BUCKET", bucket_value)
+        path = self.write_local_model(7)
+
+        with patch("backend.storage.boto3.client") as client:
+            storage.upload_model(7)
+            storage.download_model(8)
+            storage.delete_model(7)
+
+        client.assert_not_called()
+        assert path.exists()
+        assert not (self.models_dir / "run_8.zip").exists()
+
+    def test_delete_removes_object(self, monkeypatch):
+        """
+        delete_model should remove the run's object from the bucket.
+        """
+        monkeypatch.setenv("MODELS_S3_BUCKET", TEST_BUCKET)
+        boto3.client("s3").create_bucket(Bucket=TEST_BUCKET)
+        self.write_local_model(7)
+        storage.upload_model(7)
+        assert self.s3_keys() == ["models/run_7.zip"]
+
+        storage.delete_model(7)
+
+        assert self.s3_keys() == []
+
+    def test_upload_failure_does_not_raise(self, monkeypatch):
+        """
+        An S3 failure must not crash training: the error is logged and
+        the local model is kept. Here the bucket doesn't exist.
+        """
+        monkeypatch.setenv("MODELS_S3_BUCKET", "bucket-that-does-not-exist")
+        path = self.write_local_model(7)
+
+        storage.upload_model(7)
+
+        assert path.exists()
+
+    def test_empty_region_falls_back(self, monkeypatch):
+        """
+        docker-compose passes an unset AWS_DEFAULT_REGION as an empty string,
+        which makes boto3 build an invalid endpoint unless a region is supplied.
+        """
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "")
+        monkeypatch.setenv("MODELS_S3_BUCKET", TEST_BUCKET)
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket=TEST_BUCKET)
+        path = self.write_local_model(7, b"trained policy")
+
+        storage.upload_model(7)
+        path.unlink()
+        storage.download_model(7)
+
+        assert path.read_bytes() == b"trained policy"

@@ -10,3 +10,4 @@ mujoco
 scipy
 numpy
 websockets
+boto3
