@@ -12,7 +12,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from envs.terrain_env import TerrainEnv
 
 # Must match the success threshold used in the curriculum run for fair comparison
-SUCCESS_THRESHOLD = 350
+SUCCESS_THRESHOLD = 2.0
 TOTAL_TIMESTEPS = 50000
 LOG_FILE = "logs/training_logs_baseline.csv"
 
@@ -29,17 +29,18 @@ class BaselineCallback(BaseCallback):
     def _on_step(self):
         """
         Called every timestep. When an episode ends, logs episode length,
-        difficulty, total reward, and whether the episode was a success.
+        distance, difficulty, total reward, and whether the episode was a success.
         """
         if self.locals["dones"][0]:
             episode_length = self.locals["infos"][0]["episode"]["l"]
             episode_reward = self.locals["infos"][0]["episode"]["r"]
+            distance = self.locals["infos"][0]["distance"]
             env = self.training_env.envs[0].env
-            success = episode_length >= SUCCESS_THRESHOLD
+            success = distance >= SUCCESS_THRESHOLD
 
             with open(LOG_FILE, 'a', newline='') as csvfile:
                 writer = csv.writer(csvfile)
-                writer.writerow([episode_length, env.difficulty, episode_reward, success])
+                writer.writerow([episode_length, distance, env.difficulty, episode_reward, success])
 
         return True
 

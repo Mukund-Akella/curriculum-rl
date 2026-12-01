@@ -13,7 +13,7 @@ from curriculum.scheduler import CurriculumScheduler
 from stable_baselines3.common.callbacks import BaseCallback
 from database import insert_episode, update_run_status, insert_trajectory
 
-SUCCESS_THRESHOLD = 350
+SUCCESS_THRESHOLD = 2.0
 MODELS_DIR = "/app/models"
 
 celery_app = Celery(
@@ -46,24 +46,24 @@ class CurriculumCallback(BaseCallback):
     def _on_step(self):
         """
         Called every timestep. When an episode ends:
-        1. Records episode length in the scheduler
-        2. Promotes difficulty if 70% of last 20 episodes exceeded 350 steps
+        1. Records episode distance in the scheduler
+        2. Promotes difficulty if 70% of last 20 episodes drove 2.0 meters
         3. Regenerates terrain at new difficulty if promoted
         4. Writes episode result to PostgreSQL and publishes update to Redis
         """
         if self.locals["dones"][0]:
             episode_length = self.locals["infos"][0]["episode"]["l"]
             episode_reward = self.locals["infos"][0]["episode"]["r"]
+            distance = self.locals["infos"][0]["distance"]
             env = self.training_env.envs[0].env
 
-            self.scheduler.record_episode(episode_length)
+            self.scheduler.record_episode(distance)
 
             if self.scheduler.should_promote():
                 self.scheduler.promote()
-                env.difficulty = self.scheduler.current_difficulty
-                env._generate_terrain(self.scheduler.current_difficulty)
+                env.set_difficulty(self.scheduler.current_difficulty)
 
-            success = episode_length >= self.scheduler.success_threshold
+            success = distance >= self.scheduler.success_threshold
 
             self.episode_number += 1
             insert_episode(self.run_id, self.episode_number, episode_length, env.difficulty, episode_reward, success)
@@ -95,8 +95,9 @@ class BaselineCallback(BaseCallback):
         if self.locals["dones"][0]:
             episode_length = self.locals["infos"][0]["episode"]["l"]
             episode_reward = self.locals["infos"][0]["episode"]["r"]
+            distance = self.locals["infos"][0]["distance"]
             env = self.training_env.envs[0].env
-            success = episode_length >= SUCCESS_THRESHOLD
+            success = distance >= SUCCESS_THRESHOLD
 
             self.episode_number += 1
             insert_episode(self.run_id, self.episode_number, episode_length, env.difficulty, episode_reward, success)
@@ -122,7 +123,7 @@ def run_training(run_id, run_type, total_timesteps, starting_difficulty):
         if run_type == "curriculum":
             scheduler = CurriculumScheduler(
                 window_size=20,
-                success_threshold=350,
+                success_threshold=2.0,
                 promotion_threshold=0.7,
                 demotion_threshold=0.7
             )
@@ -153,7 +154,7 @@ def evaluate_run(run_id):
             obs, reward, terminated, truncated, info = env.step(action)
             x, y, z = env.data.qpos[:3]
             insert_trajectory(run_id, step, float(x), float(y), float(z))
-            if terminated:
+            if terminated or truncated:
                 break
 
         update_run_status(run_id, "completed")

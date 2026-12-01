@@ -42,8 +42,8 @@ The curriculum policy achieved 15% higher survival on the hardest terrain despit
 
 Terrain is a 100x100 MuJoCo heightfield generated procedurally at 5 difficulty levels:
 
-- **Level 1** — nearly flat, Gaussian smoothing sigma=5
-- **Level 3** — moderate slopes and bumps, sigma=3
+- **Level 1** — nearly flat, Gaussian smoothing sigma=4
+- **Level 3** — moderate slopes and bumps, sigma=1.8
 - **Level 5** — rough uneven terrain, minimal smoothing sigma=1
 
 Higher difficulty means both larger random elevation values and less smoothing, producing sharper and more unpredictable terrain.
@@ -57,11 +57,11 @@ After every episode the scheduler checks the last 20 episodes. If 70% or more la
 Two components per timestep:
 
 - **Velocity reward** — forward velocity clipped at 0.7 per step
-- **Stability reward** — quaternion w value, 1.0 when upright, decreasing as the robot tilts
+- **Stability reward** — cosine of the chassis tilt, 1.0 when upright, decreasing as the robot tilts (turning does not affect it)
 
-Episode terminates when quaternion w drops below 0.7, corresponding to ~90 degrees of tilt.
+Tipping over costs a one-off penalty of 100. Episode terminates at 90 degrees of tilt, or after 200 steps (4 simulated seconds). The policy acts at 50 Hz, once every 10 physics steps.
 
-### Observation Space (7 dimensions)
+### Observation Space (22 dimensions)
 
 | Index | Value                       |
 | ----- | --------------------------- |
@@ -69,10 +69,11 @@ Episode terminates when quaternion w drops below 0.7, corresponding to ~90 degre
 | 1     | vx (lateral velocity)       |
 | 2     | vy (forward velocity)       |
 | 3-6   | quaternion (w, qx, qy, qz)  |
+| 7-21  | terrain heights ahead, relative to the chassis |
 
 ### Action Space (2 dimensions)
 
-Left and right wheel torques in [-1, 1], scaled by gear ratio of 10 inside MuJoCo.
+Left and right wheel torques in [-1, 1], scaled by gear ratio of 1 inside MuJoCo.
 
 ---
 

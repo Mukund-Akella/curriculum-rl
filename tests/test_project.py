@@ -21,7 +21,7 @@ class TestCurriculumScheduler:
         """Create a fresh scheduler before each test."""
         self.scheduler = CurriculumScheduler(
             window_size=20,
-            success_threshold=350,
+            success_threshold=2.0,
             promotion_threshold=0.7,
             demotion_threshold=0.7
         )
@@ -32,18 +32,18 @@ class TestCurriculumScheduler:
         Prevents premature promotion on insufficient data.
         """
         for _ in range(19):
-            self.scheduler.record_episode(400)
+            self.scheduler.record_episode(2.5)
         assert self.scheduler.should_promote() == False
 
     def test_should_promote_when_70_percent_succeed(self):
         """
-        Should promote when exactly 14 of 20 episodes exceed 350 steps.
+        Should promote when exactly 14 of 20 episodes reach 2.0 meters.
         14/20 = 70% which meets the promotion threshold.
         """
         for _ in range(14):
-            self.scheduler.record_episode(400)
+            self.scheduler.record_episode(2.5)
         for _ in range(6):
-            self.scheduler.record_episode(200)
+            self.scheduler.record_episode(1.0)
         assert self.scheduler.should_promote() == True
 
     def test_should_not_promote_when_below_threshold(self):
@@ -52,9 +52,9 @@ class TestCurriculumScheduler:
         13/20 = 65% which is below the 70% threshold.
         """
         for _ in range(13):
-            self.scheduler.record_episode(400)
+            self.scheduler.record_episode(2.5)
         for _ in range(7):
-            self.scheduler.record_episode(200)
+            self.scheduler.record_episode(1.0)
         assert self.scheduler.should_promote() == False
 
     def test_promote_increments_difficulty(self):
@@ -80,9 +80,9 @@ class TestCurriculumScheduler:
         window starts fresh at the new difficulty level.
         """
         for _ in range(20):
-            self.scheduler.record_episode(400)
+            self.scheduler.record_episode(2.5)
         self.scheduler.promote()
-        assert len(self.scheduler.episode_lengths) == 0
+        assert len(self.scheduler.episode_distances) == 0
 
     def test_demote_decrements_difficulty(self):
         """
@@ -104,12 +104,12 @@ class TestCurriculumScheduler:
 
     def test_should_demote_when_70_percent_fail(self):
         """
-        Should demote when 14 of 20 episodes fall below 350 steps.
+        Should demote when 14 of 20 episodes fall short of 2.0 meters.
         """
         for _ in range(14):
-            self.scheduler.record_episode(200)
+            self.scheduler.record_episode(1.0)
         for _ in range(6):
-            self.scheduler.record_episode(400)
+            self.scheduler.record_episode(2.5)
         assert self.scheduler.should_demote() == True
 
     def test_promote_and_demote_mutually_exclusive(self):
@@ -118,9 +118,9 @@ class TestCurriculumScheduler:
         If 70% succeed, cannot also have 70% fail.
         """
         for _ in range(14):
-            self.scheduler.record_episode(400)
+            self.scheduler.record_episode(2.5)
         for _ in range(6):
-            self.scheduler.record_episode(200)
+            self.scheduler.record_episode(1.0)
         assert not (self.scheduler.should_promote() and self.scheduler.should_demote())
 
 
@@ -129,7 +129,7 @@ class TestCurriculumScheduler:
 # These test that terrain output is valid for MuJoCo
 # ============================================================
 
-from envs.terrain_env import TerrainEnv, ROBOT_SPAWN_CLEARANCE
+from envs.terrain_env import TerrainEnv, MAX_EPISODE_STEPS, ROBOT_SPAWN_CLEARANCE, TERRAIN_ELEVATION_Z, TIP_PENALTY
 
 class TestTerrainGeneration:
 
@@ -180,6 +180,14 @@ class TestTerrainGeneration:
             results.append(diff5 > diff1)
         assert sum(results) > 15
 
+    def test_terrain_height_scales_with_difficulty(self):
+        """
+        Peak height should grow with difficulty. Scaling before normalizing
+        would cancel out and leave every level the same height.
+        """
+        peaks = [TerrainEnv(difficulty=d).model.hfield_data.max() for d in range(1, 6)]
+        assert peaks == pytest.approx([0.2, 0.4, 0.6, 0.8, 1.0])
+
     def test_terrain_regenerates_on_reset(self):
         """
         Terrain should be different after reset due to random generation.
@@ -203,11 +211,24 @@ class TestEnvironment:
 
     def test_observation_shape(self):
         """
-        Observation must be exactly 7 values.
-        [z, vx, vy, qw, qx, qy, qz]
+        Observation must be exactly 22 values.
+        [z, vx, vy, qw, qx, qy, qz, 15 terrain heights ahead]
         """
         obs, _ = self.env.reset()
-        assert obs.shape == (7,)
+        assert obs.shape == (22,)
+
+    def test_terrain_sensors_follow_heading(self):
+        """
+        A raised half of the map at +y should fill the sensors when the robot
+        faces it, and disappear from them once the robot yaws 180 degrees.
+        """
+        self.env.reset()
+        self.env._height_grid[:50, :] = 0.0
+        self.env._height_grid[50:, :] = 1.0
+        z = self.env.data.qpos[2]
+        assert self.env._terrain_ahead() == pytest.approx(np.full(15, TERRAIN_ELEVATION_Z - z))
+        self.env.data.qpos[3:7] = [0, 0, 0, 1]
+        assert self.env._terrain_ahead() == pytest.approx(np.full(15, -z))
 
     def test_observation_dtype(self):
         """
@@ -257,11 +278,31 @@ class TestEnvironment:
     def test_termination_on_tip(self):
         """
         Episode should terminate when robot tips beyond 90 degrees.
-        Directly set quaternion w below threshold and verify termination.
+        Directly set a 120 degree roll and verify termination.
         """
         self.env.reset()
-        self.env.data.qpos[3] = 0.5
+        self.env.data.qpos[3:7] = [0.5, np.sqrt(3) / 2, 0, 0]
         assert self.env._is_terminated() == True
+
+    def test_tipping_costs_penalty(self):
+        """
+        The step that tips the robot should pay the one-off penalty.
+        """
+        self.env.reset()
+        self.env.data.qpos[3:7] = [0.5, np.sqrt(3) / 2, 0, 0]
+        _, reward, terminated, _, _ = self.env.step(np.zeros(4))
+        assert terminated == True
+        assert reward < -TIP_PENALTY + 2
+
+    def test_no_termination_on_yaw(self):
+        """
+        Turning is not tipping. A 180 degree yaw while level should neither
+        end the episode nor reduce the stability reward.
+        """
+        self.env.reset()
+        self.env.data.qpos[3:7] = [0, 0, 0, 1]
+        assert self.env._is_terminated() == False
+        assert self.env._upright() == pytest.approx(1.0)
 
     def test_no_termination_when_upright(self):
         """
@@ -270,10 +311,64 @@ class TestEnvironment:
         self.env.reset()
         assert self.env._is_terminated() == False
 
-    def test_spawn_height_matches_local_terrain(self):
+    def test_truncates_at_step_limit(self):
         """
-        Robot should spawn ROBOT_SPAWN_CLEARANCE above the terrain height at
-        its own (x, y), not at a fixed height regardless of terrain.
+        An upright robot must still end its episode, or the curriculum
+        would never see another finished episode.
+        """
+        self.env.reset()
+        for _ in range(MAX_EPISODE_STEPS - 1):
+            *_, truncated, _ = self.env.step(np.zeros(4))
+            assert truncated == False
+        *_, truncated, _ = self.env.step(np.zeros(4))
+        assert truncated == True
+
+    def test_full_throttle_drives_forward(self):
+        """
+        Equal positive torque on all wheels should roll the robot along +y,
+        the direction the velocity reward pays for, without tipping or launching.
+
+        Regression test: the wheels were flat discs on hinges that did not line
+        up with +y, and undamped motors made the simulation diverge.
+        """
+        self.env.reset()
+        for _ in range(MAX_EPISODE_STEPS // 2):
+            _, _, terminated, _, _ = self.env.step(np.ones(4))
+            assert terminated == False
+        assert self.env.data.qpos[1] > 1.0
+        assert abs(self.env.data.qpos[0]) < 0.2
+        assert self.env.data.qpos[2] < 0.15
+
+    def test_random_torque_stays_grounded(self):
+        """
+        Noisy actions must not launch the robot or carry it past the 2 m
+        success distance.
+
+        Regression test: at gear=10 random torque threw the robot over 20 m,
+        which would have counted as driving.
+        """
+        self.env.reset()
+        rng = np.random.default_rng(0)
+        for _ in range(MAX_EPISODE_STEPS):
+            *_, info = self.env.step(np.clip(rng.normal(size=4), -1, 1))
+            assert self.env.data.qpos[2] < 0.2
+            assert abs(info["distance"]) < 2.0
+
+    def test_step_reports_forward_distance(self):
+        """
+        Info should carry distance along +y from spawn, so the
+        curriculum can judge episodes by progress, not survival.
+        """
+        self.env.reset()
+        for _ in range(MAX_EPISODE_STEPS // 2):
+            *_, info = self.env.step(np.ones(4))
+        assert info["distance"] == pytest.approx(self.env.data.qpos[1])
+        assert info["distance"] > 1.0
+
+    def test_spawn_height_clears_terrain_under_robot(self):
+        """
+        Robot should spawn ROBOT_SPAWN_CLEARANCE above the highest terrain
+        under it, not at a fixed height regardless of terrain.
 
         Regression test: a hardcoded spawn height caused the robot to spawn
         embedded in the terrain whenever the randomly generated terrain was
@@ -281,9 +376,10 @@ class TestEnvironment:
         by pushing the robot straight up out of the ground over many steps —
         visible as bouncing in place with no lateral movement.
         """
-        obs, _ = self.env.reset()
-        expected_z = self.env._terrain_height_at(0.0, 0.0) + ROBOT_SPAWN_CLEARANCE
-        assert self.env.data.qpos[2] == pytest.approx(expected_z, abs=1e-6)
+        self.env.reset()
+        ground_z = self.env.data.qpos[2] - ROBOT_SPAWN_CLEARANCE
+        assert ground_z >= self.env._terrain_height_at(0.0, 0.0)
+        assert ground_z <= self.env._height_grid.max() * TERRAIN_ELEVATION_Z
 
     def test_no_deep_penetration_at_spawn(self):
         """
@@ -291,6 +387,20 @@ class TestEnvironment:
         reset. A large negative `dist` here means the robot spawned inside
         the terrain rather than resting on top of it.
         """
+        for difficulty in range(1, 6):
+            env = TerrainEnv(difficulty=difficulty)
+            for _ in range(20):
+                env.reset()
+                for i in range(env.data.ncon):
+                    assert env.data.contact[i].dist > -0.01
+
+    def test_set_difficulty_replaces_robot_on_new_terrain(self):
+        """
+        Promotion happens after the auto-reset, so the robot must be placed
+        again or it starts the episode inside the taller terrain.
+        """
         self.env.reset()
+        self.env.set_difficulty(5)
+        assert self.env.difficulty == 5
         for i in range(self.env.data.ncon):
             assert self.env.data.contact[i].dist > -0.01
