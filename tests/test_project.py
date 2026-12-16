@@ -65,6 +65,12 @@ class TestCurriculumScheduler:
         self.scheduler.promote()
         assert self.scheduler.current_difficulty == 2
 
+    def test_default_starts_at_level_1(self):
+        """
+        Without an explicit starting level, the curriculum begins at 1.
+        """
+        assert CurriculumScheduler().current_difficulty == 1
+
     def test_promote_caps_at_max_difficulty(self):
         """
         Difficulty should never exceed 5 regardless of how many times

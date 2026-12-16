@@ -91,6 +91,43 @@ class TestMetrics:
         # Finished, so it must not be able to trigger the stalled alert.
         assert self.sample('training_run_last_progress_timestamp_seconds{run_id="7"}') is None
 
+    @pytest.mark.parametrize("start, promoted", [(1, 2), (3, 4), (5, 5)])
+    def test_curriculum_promotes_from_starting_difficulty(self, monkeypatch, start, promoted):
+        """
+        Regression: the scheduler ignored starting_difficulty, so a run started
+        at level 3 dropped to 2 at its first promotion. PPO is replaced by 20
+        successful episodes; the task, callback, scheduler and terrain are real.
+        """
+        gauge = 'training_run_curriculum_level{run_id="7"}'
+        levels = []
+
+        class TwentySuccessfulEpisodes:
+            def __init__(self, policy, env, **kwargs):
+                self.env = env
+
+            def get_env(self):
+                return MagicMock(envs=[MagicMock(env=self.env)])
+
+            def learn(self, total_timesteps, callback):
+                levels.append(test.sample(gauge))
+                callback.model = self
+                info = {"episode": {"l": 200, "r": 250.0}, "distance": 2.5}
+                callback.locals = {"dones": [True], "infos": [info]}
+                for _ in range(20):
+                    callback._on_step()
+                    levels.append(test.sample(gauge))
+
+            def save(self, path):
+                pass
+
+        test = self
+        monkeypatch.setattr(self.trainer, "PPO", TwentySuccessfulEpisodes)
+
+        self.trainer.run_training.apply(args=(7, "curriculum", 1, start), throw=True)
+
+        # The starting level until the 20th episode completes the window, then promoted.
+        assert levels == [start] * 20 + [promoted]
+
     def test_failed_training_task(self, monkeypatch):
         monkeypatch.setattr(self.trainer, "TerrainEnv", MagicMock(side_effect=RuntimeError("boom")))
         series = 'celery_task_failures_total{task="trainer.run_training"}'

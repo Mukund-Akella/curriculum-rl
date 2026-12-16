@@ -132,7 +132,8 @@ def run_training(run_id, run_type, total_timesteps, starting_difficulty):
                 window_size=20,
                 success_threshold=2.0,
                 promotion_threshold=0.7,
-                demotion_threshold=0.7
+                demotion_threshold=0.7,
+                current_difficulty=starting_difficulty
             )
             callback = CurriculumCallback(run_id, scheduler, redis_connection)
         else:
