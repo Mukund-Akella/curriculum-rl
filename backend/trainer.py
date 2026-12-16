@@ -13,6 +13,7 @@ from curriculum.scheduler import CurriculumScheduler
 from stable_baselines3.common.callbacks import BaseCallback
 from database import insert_episode, update_run_status, insert_trajectory
 from storage import MODELS_DIR, upload_model, download_model
+from metrics import RunProgress
 
 SUCCESS_THRESHOLD = 2.0
 
@@ -41,6 +42,7 @@ class CurriculumCallback(BaseCallback):
         self.scheduler = scheduler
         self.run_id = run_id
         self.redis_connection = redis_connection
+        self.progress = RunProgress(redis_connection, run_id)
         self.episode_number = 0
 
     def _on_step(self):
@@ -67,6 +69,7 @@ class CurriculumCallback(BaseCallback):
 
             self.episode_number += 1
             insert_episode(self.run_id, self.episode_number, episode_length, env.difficulty, episode_reward, success)
+            self.progress.record_episode(env.difficulty, episode_reward, success)
 
             self.redis_connection.publish("training_updates", json.dumps({
                 "run_id": self.run_id,
@@ -88,6 +91,7 @@ class BaselineCallback(BaseCallback):
     def __init__(self, redis_connection, run_id):
         super().__init__()
         self.redis_connection = redis_connection
+        self.progress = RunProgress(redis_connection, run_id)
         self.run_id = run_id
         self.episode_number = 0
 
@@ -101,6 +105,7 @@ class BaselineCallback(BaseCallback):
 
             self.episode_number += 1
             insert_episode(self.run_id, self.episode_number, episode_length, env.difficulty, episode_reward, success)
+            self.progress.record_episode(env.difficulty, episode_reward, success)
             self.redis_connection.publish("training_updates", json.dumps({
                 "run_id": self.run_id,
                 "episode_length": episode_length,
@@ -114,9 +119,11 @@ class BaselineCallback(BaseCallback):
 
 @celery_app.task
 def run_training(run_id, run_type, total_timesteps, starting_difficulty):
+    redis_connection = redis.Redis.from_url(os.environ["REDIS_URL"])
+    progress = RunProgress(redis_connection, run_id)
+    progress.start(starting_difficulty)
     try:
         os.makedirs(MODELS_DIR, exist_ok=True)
-        redis_connection = redis.Redis.from_url(os.environ["REDIS_URL"])
         update_run_status(run_id, "running")
         env = TerrainEnv(difficulty=starting_difficulty)
 
@@ -125,7 +132,8 @@ def run_training(run_id, run_type, total_timesteps, starting_difficulty):
                 window_size=20,
                 success_threshold=2.0,
                 promotion_threshold=0.7,
-                demotion_threshold=0.7
+                demotion_threshold=0.7,
+                current_difficulty=starting_difficulty
             )
             callback = CurriculumCallback(run_id, scheduler, redis_connection)
         else:
@@ -136,8 +144,10 @@ def run_training(run_id, run_type, total_timesteps, starting_difficulty):
         model.save(f"{MODELS_DIR}/run_{run_id}")
         upload_model(run_id)
         update_run_status(run_id, "completed")
+        progress.finish()
 
     except Exception as e:
+        progress.finish(failed=True)
         update_run_status(run_id, "failed")
         raise e
 

@@ -1,0 +1,11 @@
+groups:
+  - name: training
+    rules:
+      # 600 s matches STALLED_AFTER_SECONDS in backend/metrics.py. The metric is
+      # only exported for unfinished runs, so completed runs never fire this.
+      - alert: StalledTrainingRun
+        expr: time() - training_run_last_progress_timestamp_seconds > 600
+        labels:
+          severity: warning
+        annotations:
+          summary: "Training run {{ $labels.run_id }} has made no progress for {{ $value | humanizeDuration }}"

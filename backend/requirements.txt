@@ -11,3 +11,4 @@ scipy
 numpy
 websockets
 boto3
+prometheus-client
