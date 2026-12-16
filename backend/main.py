@@ -5,15 +5,18 @@ Includes a WebSocket endpoint for live training updates via Redis pub/sub.
 """
 
 import redis
+import redis.asyncio
 import json
 import logging
 import os
-from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi import FastAPI, HTTPException, Response, WebSocket
 from database import *
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from trainer import run_training, evaluate_run
 from storage import MODELS_DIR, model_filename, delete_model
+from metrics import RedisCollector, RunProgress, http_metrics_middleware
 
 # A worker may still be writing episodes or the model file for runs in these states.
 ACTIVE_RUN_STATUSES = {"pending", "running", "evaluating"}
@@ -28,6 +31,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.middleware("http")(http_metrics_middleware)
+
+# Short timeouts so a Redis outage can't hang scrapes.
+metrics_redis = redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=2, socket_connect_timeout=2)
+REGISTRY.register(RedisCollector(metrics_redis))
 
 
 class RunConfig(BaseModel):
@@ -64,6 +72,11 @@ def startup_event():
 def health():
     """Liveness check for the ALB target group — deliberately does not touch the DB or Redis."""
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/api/runs")
@@ -112,6 +125,9 @@ def add_trajectory(run_id: int, point: TrajectoryData):
 @app.patch("/api/runs/{run_id}/status")
 def update_run(run_id: int, update: StatusUpdate):
     update_run_status(run_id, update.status)
+    if update.status not in ACTIVE_RUN_STATUSES:
+        # Clears the stalled alert for a run whose worker died.
+        RunProgress(metrics_redis, run_id).forget()
     return {"message": "Run status updated successfully."}
 
 
@@ -143,11 +159,12 @@ def delete_run_endpoint(run_id: int):
 @app.websocket("/ws/runs/{run_id}")
 async def training_websocket(websocket: WebSocket, run_id: int):
     await websocket.accept()
-    redis_client = redis.Redis.from_url(os.environ["REDIS_URL"])
-    pubsub = redis_client.pubsub()
-    pubsub.subscribe("training_updates")
-    for message in pubsub.listen():
-        if message["type"] == "message":
-            data = json.loads(message["data"])
-            if data["run_id"] == run_id:
-                await websocket.send_json(data)
+    # Must be the async client: a blocking read here would freeze every other request.
+    async with redis.asyncio.Redis.from_url(os.environ["REDIS_URL"]) as redis_client:
+        async with redis_client.pubsub() as pubsub:
+            await pubsub.subscribe("training_updates")
+            async for message in pubsub.listen():
+                if message["type"] == "message":
+                    data = json.loads(message["data"])
+                    if data["run_id"] == run_id:
+                        await websocket.send_json(data)

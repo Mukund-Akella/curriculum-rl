@@ -79,3 +79,8 @@ jobs:
 
       - name: Build backend image
         run: docker build -f backend/Dockerfile -t curriculum-rl-backend:ci .
+
+      - name: Check Prometheus config and alert rule
+        run: |
+          docker run --rm -v "$PWD/monitoring:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml

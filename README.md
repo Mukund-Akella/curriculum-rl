@@ -129,12 +129,63 @@ Deleting a run returns 409 Conflict while it's pending, running or evaluating. O
 
 `infra/terraform` has a reviewed AWS deployment (ECS Fargate, RDS, ElastiCache, ALB) that is deliberately not applied. It would cost roughly $105-120/month running 24/7; see `infra/terraform/README.md`.
 
+## Monitoring
+
+Prometheus and Grafana start with the rest of the stack:
+
+```bash
+docker compose up -d --build
+```
+
+| What | URL |
+| ---- | --- |
+| Grafana dashboard | http://localhost:3001 (opens without a login; view only) |
+| Prometheus | http://localhost:9090 |
+| Stalled-run alert | http://localhost:9090/alerts |
+| API metrics | http://localhost:8000/metrics |
+
+Grafana and Prometheus only accept connections from your own machine. To edit the dashboard, sign in as `admin` / `admin`, then export the JSON over `monitoring/grafana/provisioning/dashboards/curriculum-rl.json`; changes made only in the browser aren't kept.
+
+<!-- TODO: save a screenshot as docs/grafana-dashboard.png, then replace this line with: ![Grafana dashboard](docs/grafana-dashboard.png) -->
+_Screenshot placeholder: Grafana dashboard during a training run._
+
+### Dashboard panels
+
+| Panel | Shows |
+| ----- | ----- |
+| API request rate | Requests per second by route |
+| API latency (p50 / p99) | Median and 99th-percentile response time, estimated from histogram buckets |
+| API error rate | 4xx and 5xx responses per second, by route and status code |
+| Celery queue depth | Tasks waiting for a free worker process |
+| Average task duration | Mean run time of all tasks finished since the worker started |
+| Failures | Failed Celery tasks, and training runs that failed or stalled |
+| Curriculum level by run | Current terrain level, 1-5 |
+| Success rate by run | Share of the last 20 episodes that drove at least 2 m. Unlike the scheduler's window, it doesn't reset on promotion |
+| Latest episode reward by run | Reward of each run's most recent episode |
+
+Prometheus's own requests to `/metrics` are left out of the API numbers. A finished run stays on the dashboard for an hour.
+
+### How the metrics are collected
+
+- **Celery tasks:** each worker runs tasks in child processes, so metrics kept in the parent's memory would stay empty. The worker uses `prometheus-client`'s multiprocess mode: children write to a shared directory and the parent serves the merged result on port 9100, inside the Compose network only. This needs no extra service, unlike celery-exporter.
+- **Run progress and queue depth:** these are kept in Redis and exported by the API, so they stay visible when a worker dies.
+- **Queue depth** counts Redis's `unacked` messages as well as the queue itself. Celery hands workers tasks before they can start them, so the queue's length alone can read 0 while runs are waiting.
+
+### Stalled-run alert
+
+`StalledTrainingRun` fires when an unfinished run has had no completed episode for 10 minutes, for example because its worker was killed. It shows up in Prometheus; no Alertmanager is set up, so nothing is sent by email or chat. Such a run stays `running` in the database. To clear the alert, and make the run deletable, mark it failed (the alert goes away within about 30 seconds):
+
+```bash
+curl -X PATCH localhost:8000/api/runs/RUN_ID/status -H 'Content-Type: application/json' -d '{"status": "failed"}'
+```
+
 ## Tech Stack
 
 - [MuJoCo 3.10](https://mujoco.readthedocs.io/) — physics simulation
 - [Gymnasium](https://gymnasium.farama.org/) — RL environment interface
 - [Stable-Baselines3](https://stable-baselines3.readthedocs.io/) — PPO implementation
 - [React](https://react.dev/) + [Recharts](https://recharts.org/) — frontend dashboard
+- [Prometheus](https://prometheus.io/) + [Grafana](https://grafana.com/) — monitoring
 - Python 3.11
 
 ## References
